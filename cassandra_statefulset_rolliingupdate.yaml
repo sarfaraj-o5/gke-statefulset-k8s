@@ -1,0 +1,120 @@
+apiVersion: v1
+kind: Service
+metadata:
+  labels: 
+    app: cassandra
+    name: cassandra
+spec:
+  clusterIP: None
+  selector:
+    app: cassandra
+  ports:
+  - port: 9042
+---
+apiVersion: apps/v1beta2
+kind: StatefulSet 
+metadata:
+  name: cassandra
+  labels: 
+    app: cassandra
+spec:
+  serviceName: cassandra
+  replicas: 3
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: cassandra
+  template:
+    metadata:
+      labels:
+        app: cassandra
+    spec:
+      terminationGracePeriodSeconds: 1800
+      containers:
+      - name: cassandra
+        image: gcr.io/google-samples/cassandra:v12
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 7000
+          name: intra-node
+        - containerPort: 7001
+          name: tls-intra-node
+        - containerPort: 7199
+          name: jmx
+        - containerPort: 9042
+          name: cql
+        resources:
+          limits:
+            cpu: "500m"
+            memory: 1Gi
+          requests:
+            cpu: "500m"
+            memory: 1Gi
+        securityContext:
+          capabilities:
+            add:
+              - IPC_LOCK
+        lifecycle:
+          preStop:
+            exec:
+              command:
+              - /bin/bash
+              - -c 
+              - nodetool drain
+      env:
+        - name: MAX_HEAP_SIZE 
+          value: 512M
+        - name: HEAP_NEWSIZE
+          value: 100M
+        - name: CASSANDRA_SEEDS
+          value: "cassandra-0.cassandra.default.svc.cluster.local"
+        - name: CASSANDRA_CLUSTER_NAME
+          value: "K8Demo"
+        - name: CASSANDRA_DC
+          value: "DC1-K8Demo"
+        - name: CASSANDRA_RACK
+          value: "Rack1-K8Demo"
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+      readinessProbe:
+        exec:
+          command:
+          - /bin/bash
+          - -c 
+          - /ready-probe.sh
+        initialDelaySeconds: 15
+        timeoutSeconds: 5
+      volumeMounts:
+      - name: cassandra-data
+        mountPath: /cassandra_data
+  volumeClaimTemplates:
+  - metadata:
+      name: cassandra-data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: "fast"
+      resources:
+        requests:
+          storage: 5Gi
+
+## To try the rolling update feature, we can patch the existing statefulset with the updated image.
+# kubectl patch statefulset cassandra --type='json' -p='[{"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": "gcr.io/google-samples/cassandra:v13"}]'
+# Once you execute the above command, monitor the output of the following command,
+# kubectl get pods -w
+
+# Partitioning a RollingUpdate (Staging an Update)
+# The updateStrategy contains one more field for partitioning the RollingUpdate. If a partition is specified, all pods with an ordinal greater than or equal to that of the provided partition will be updated and the pods with an ordinal that is less than the partition will not be updated. If the pods with an ordinal value less than the partition get deleted, then those pods will get recreated with the old definition/version. This partitioning rolling update feature plays important role in the scenario where if you want to stage an update, roll out a canary, or perform a phased rollout.
+
+# RollingUpdate supports partitioning option. You can define the partition parameter in the .spec.updateStrategy
+# kubectl patch statefulset cassandra -p '{"spec":{"updateStrategy":{"type":"RollingUpdate","rolliingUpdate":{"partition":2}}}}'
+
+# In the above command, we are giving partition value as 2, which will patch the Cassandra statefulset in such a way that, whenever we try to update the Cassandra statefulset, it will update the cassandra-2 pod only. Let’s try to patch the updated image to existing statefulset.
+# kubectl patch statefulset cassandra --type='json' -p='[{'op': "replace", "path": "/spec/template/spec/containers/0/image", "value": "gcr.io/google-samples/cassandra:v14"}]'
+
+# After patching, watch the following command output,
+# kubectl get pods -w
+
+
